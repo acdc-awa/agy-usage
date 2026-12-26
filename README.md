@@ -4,7 +4,7 @@ Track processed tokens, standard API-equivalent costs, prompt cache savings, and
 
 > Forked from [ahmetdotsh/agy-usage](https://github.com/ahmetdotsh/agy-usage). All core architecture and major features—including the zero-token local SQLite & protobuf telemetry reader, LiteLLM live pricing sync, API-equivalent cost & prompt cache savings calculation, interactive 7-day stacked chart, workspace/surface scoping, and the native Antigravity sidecar UI—are credited to the original repository.
 >
-> This fork adds local model family classification and standard rate table support for **Gemini 4 Neon** (`gemini-4-neon` and `gemini-pro-orchestrator-neon`).
+> This fork adds local model family classification and standard rate table support for **Gemini 4 Neon** (`gemini-4-neon` and `gemini-pro-orchestrator-neon`) and **Gemini 4 Helium** (`gemini-4-helium` and `gemini-helium`).
 
 ![Usage panel preview](assets/preview.png)
 

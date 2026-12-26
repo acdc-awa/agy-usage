@@ -10,7 +10,16 @@
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, posix, win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const IS_WIN = process.platform === 'win32';
+
+export function normalizePathKey(p, isWin = IS_WIN) {
+  const pathMod = isWin ? win32 : posix;
+  const resolved = pathMod.resolve(p);
+  return isWin ? resolved.toLowerCase() : resolved;
+}
 
 const HOUR_MS = 3600000;
 const DAY_MS = 86400000;
@@ -80,6 +89,10 @@ export const MODEL_IDS = {
   1526: 'gemini-4-hydrogen-medium',
   1527: 'gemini-4-hydrogen-low',
   1528: 'gemini-4-hydrogen-xhigh',
+  1530: 'gemini-4-hydrogen-tiered-high',
+  1532: 'gemini-4-neon-high',
+  1533: 'gemini-4-neon-medium',
+  1535: 'gemini-4-neon-xhigh',
   1667: 'gemini-pro-orchestrator',
   1669: 'gemini-flash-worker-agy',
   1681: 'gemini-pro-orchestrator-argon',
@@ -89,6 +102,7 @@ export const FAMILIES = [
   { id: 'carbon', label: 'Gemini 4 Carbon', colorVar: '--f-carbon' },
   { id: 'argon', label: 'Gemini 4 Argon', colorVar: '--f-argon' },
   { id: 'neon', label: 'Gemini 4 Neon', colorVar: '--f-neon' },
+  { id: 'helium', label: 'Gemini 4 Helium', colorVar: '--f-helium' },
   { id: 'hydrogen', label: 'Gemini 4 Hydrogen', colorVar: '--f-hydrogen' },
   { id: 'flash', label: 'Gemini Flash', colorVar: '--f-flash' },
   { id: 'claude', label: 'Claude', colorVar: '--f-claude' },
@@ -103,6 +117,8 @@ export const RATE_TABLE = {
   'gemini-4-argon': { inPerM: 4, outPerM: 20, crPerM: 0.2, cwPerM: 4 },
   'gemini-pro-orchestrator-neon': { inPerM: 3, outPerM: 15, crPerM: 0.15, cwPerM: 3 },
   'gemini-4-neon': { inPerM: 3, outPerM: 15, crPerM: 0.15, cwPerM: 3 },
+  'gemini-4-helium': { inPerM: 1.5, outPerM: 7.5, crPerM: 0.075, cwPerM: 1.5 },
+  'gemini-helium': { inPerM: 1.5, outPerM: 7.5, crPerM: 0.075, cwPerM: 1.5 },
   'gemini-4-hydrogen': { inPerM: 1.5, outPerM: 7.5, crPerM: 0.075, cwPerM: 1.5 },
   'gemini-3.8-flash': { inPerM: 1.5, outPerM: 7.5, crPerM: 0.15, cwPerM: 1.5 },
   'gemini-flash-worker-agy': { inPerM: 1.5, outPerM: 7.5, crPerM: 0.15, cwPerM: 1.5 },
@@ -131,7 +147,7 @@ export const RATE_TABLE = {
   'gpt-oss-120b': { inPerM: 0.15, outPerM: 0.6, crPerM: 0.15, cwPerM: 0.15 },
 };
 
-const EFFORT_RE = /-(?:extra-low|low|medium|high|xhigh|tiered|thinking|control|agent|safety-le|customtools)$/;
+const EFFORT_RE = /-(?:extra-low|minimal|low|medium|high|xhigh|tiered|thinking|control|agent|safety-le|customtools)$/;
 const VARIANT_RE = /-(?:agent(?:-[ab])?|[abfn])$/;
 
 // ---------------------------------------------------------------------------
@@ -261,11 +277,34 @@ function isConcreteModel(model) {
       model === 'gemini-pro-orchestrator-argon' ||
       model === 'gemini-pro-orchestrator-neon' ||
       model === 'gemini-flash-worker-agy' ||
+      /^gemini-helium(?:$|-)/.test(model) ||
       /^(?:gemini-\d|claude-(?:sonnet|opus|haiku)-\d|gpt-)/.test(model)) &&
     !/^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model) &&
     !/^gemini-4-argon-[bf]$/.test(model) &&
     !/^gemini-3\.8-flash-n$/.test(model)
   );
+}
+
+function stripModelEffort(slug) {
+  let cur = String(slug || '');
+  for (let i = 0; i < 4; i++) {
+    const next = cur.replace(EFFORT_RE, '').replace(VARIANT_RE, '');
+    if (next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+export function mergeLearnedModel(prev, next) {
+  if (prev === undefined) return next;
+  if (prev === null || next === null) return null;
+  if (prev === next) return prev;
+  const prevBase = stripModelEffort(prev);
+  const nextBase = stripModelEffort(next);
+  if (!prevBase || prevBase !== nextBase) return null;
+  if (prev === prevBase) return next;
+  if (next === nextBase) return prev;
+  return prevBase;
 }
 
 function pickBestModelName(rawNames) {
@@ -279,11 +318,14 @@ function pickBestModelName(rawNames) {
 
 export function classifyFamily(model) {
   const m = String(model || '').toLowerCase();
+  if (m.includes('orchestrator-neon') || m.startsWith('gemini-4-neon')) {
+    return 'neon';
+  }
   if (m.includes('orchestrator-argon') || m.startsWith('gemini-4-argon')) {
     return 'argon';
   }
-  if (m.includes('orchestrator-neon') || m.startsWith('gemini-4-neon')) {
-    return 'neon';
+  if (m.startsWith('gemini-4-helium') || m.startsWith('gemini-helium')) {
+    return 'helium';
   }
   if (m.startsWith('gemini-4-carbon') || m.startsWith('gemini-pro-orchestrator')) {
     return 'carbon';
@@ -318,6 +360,10 @@ let ratesInFlight = null;
 function applyStandardNonPromoOverride(slug, rate) {
   if (!rate) return null;
   const s = String(slug || '').toLowerCase();
+  const isNeon = s.startsWith('gemini-4-neon') || s.includes('orchestrator-neon');
+  if (isNeon && Math.abs(rate.inPerM - 1.5) < 0.01 && Math.abs(rate.outPerM - 7.5) < 0.01) {
+    return { inPerM: 3, outPerM: 15, crPerM: 0.15, cwPerM: 3 };
+  }
   const isCarbonOrArgon =
     s.startsWith('gemini-4-carbon') ||
     s.startsWith('gemini-4-argon') ||
@@ -532,8 +578,12 @@ export function lookupRate(model) {
         fallbackKey = 'gemini-3-flash-preview';
       } else if (cur.startsWith('gemini-4-argon')) {
         fallbackKey = 'gemini-4-argon';
-      } else if (cur.startsWith('gemini-4-neon')) {
+      } else if (cur.startsWith('gemini-4-neon') || cur.includes('orchestrator-neon')) {
         fallbackKey = 'gemini-4-neon';
+      } else if (cur.startsWith('gemini-4-helium')) {
+        fallbackKey = 'gemini-4-helium';
+      } else if (cur.startsWith('gemini-helium')) {
+        fallbackKey = 'gemini-helium';
       } else if (cur.startsWith('gemini-4-carbon')) {
         fallbackKey = 'gemini-4-carbon';
       } else if (cur.startsWith('gemini-4-hydrogen')) {
@@ -692,12 +742,7 @@ function readConversationDb(dbPath, sessionId, surface, fallbackTimestampMs) {
     const models = new Map();
     for (const { entry } of [...generations, ...steps]) {
       if (entry.modelId > 0 && isConcreteModel(entry.model)) {
-        const prev = models.get(entry.modelId);
-        if (prev === undefined) {
-          models.set(entry.modelId, entry.model);
-        } else if (prev !== null && prev !== entry.model) {
-          models.set(entry.modelId, null);
-        }
+        models.set(entry.modelId, mergeLearnedModel(models.get(entry.modelId), entry.model));
       }
     }
 
@@ -802,31 +847,46 @@ function getProjectsCachePath(geminiDir = join(homedir(), '.gemini')) {
   return join(geminiDir, 'antigravity', 'plugin_data', 'usage', 'projects-cache.json');
 }
 
-function fileUriToResolvedPath(uri) {
+export function fileUriToResolvedPath(uri, isWin = IS_WIN) {
   let fsPath = String(uri || '').trim();
   if (!fsPath) return '';
-  if (fsPath.startsWith('file://')) {
+  const pathMod = isWin ? win32 : posix;
+  if (/^file:\/\//i.test(fsPath)) {
     try {
-      fsPath = decodeURIComponent(new URL(fsPath).pathname);
+      fsPath = isWin === IS_WIN ? fileURLToPath(fsPath) : fileURLToPath(fsPath, { windows: isWin });
     } catch {
-      fsPath = fsPath.slice(7);
+      try {
+        fsPath = decodeURIComponent(new URL(fsPath).pathname);
+      } catch {
+        fsPath = fsPath.slice(7);
+      }
+      if (isWin && /^\/[a-zA-Z]:/.test(fsPath)) {
+        fsPath = fsPath.slice(1);
+      }
     }
   }
-  return resolve(fsPath);
+  return pathMod.resolve(fsPath);
 }
 
-function buildProjectsState(items) {
+export function buildProjectsState(items, isWin = IS_WIN) {
+  const pathMod = isWin ? win32 : posix;
   const byId = new Map();
   const byPath = new Map();
   const clean = [];
   for (const item of items) {
     if (!item || !item.id || !item.name) continue;
-    const folderPaths = [...new Set((item.folderPaths || []).map((p) => resolve(p)).filter(Boolean))];
+    const folderPaths = [
+      ...new Set(
+        (item.folderPaths || [])
+          .filter((p) => typeof p === 'string' && p.trim())
+          .map((p) => pathMod.resolve(p))
+      ),
+    ];
     const entry = { id: String(item.id), name: String(item.name).trim(), folderPaths };
     if (!entry.name) continue;
     byId.set(entry.id, entry);
     for (const fp of folderPaths) {
-      byPath.set(fp, entry);
+      byPath.set(normalizePathKey(fp, isWin), entry);
     }
     clean.push(entry);
   }
@@ -879,8 +939,8 @@ function fallbackProjectsFromDb(geminiDir) {
       const raw = JSON.parse(readFileSync(legacyPath, 'utf8'));
       if (raw && typeof raw.projects === 'object' && raw.projects !== null) {
         for (const [fsPath, name] of Object.entries(raw.projects)) {
-          if (typeof fsPath === 'string' && typeof name === 'string' && name.trim()) {
-            legacyNames.set(resolve(fsPath), name.trim());
+          if (typeof fsPath === 'string' && fsPath.trim() && typeof name === 'string' && name.trim()) {
+            legacyNames.set(normalizePathKey(fsPath), name.trim());
           }
         }
       }
@@ -905,7 +965,8 @@ function fallbackProjectsFromDb(geminiDir) {
       const entry = found.get(pid) || { id: pid, name: '', folderPaths: [] };
       for (const p of paths) {
         if (!entry.folderPaths.includes(p)) entry.folderPaths.push(p);
-        if (!entry.name && legacyNames.has(p)) entry.name = legacyNames.get(p);
+        const norm = normalizePathKey(p);
+        if (!entry.name && legacyNames.has(norm)) entry.name = legacyNames.get(norm);
       }
       if (!entry.name && paths[0]) entry.name = basename(paths[0]) || paths[0];
       found.set(pid, entry);
@@ -1039,34 +1100,46 @@ function parseWorkspaceUris(rawUris) {
   return paths;
 }
 
-function resolveSessionProject(meta, projects) {
+export function resolveSessionProject(meta, projects, isWin = IS_WIN) {
   if (!meta) return { projectKey: 'none', projectLabel: '' };
   const candidateIds = [meta.projectId, meta.rootProjectId].filter(Boolean);
   for (const pid of candidateIds) {
     const hit = projects.byId.get(pid);
     if (hit) return { projectKey: hit.id, projectLabel: hit.name };
   }
-  for (const wsPath of meta.workspaceKeys || []) {
+  const pathSep = isWin ? win32.sep : posix.sep;
+  let bestNested = null;
+  let bestNestedLen = -1;
+  for (const rawWsPath of meta.workspaceKeys || []) {
+    if (typeof rawWsPath !== 'string' || !rawWsPath.trim()) continue;
+    const wsPath = normalizePathKey(rawWsPath, isWin);
     const exact = projects.byPath.get(wsPath);
     if (exact) return { projectKey: exact.id, projectLabel: exact.name };
     for (const [projPath, entry] of projects.byPath) {
-      if (wsPath.startsWith(`${projPath}/`)) {
-        return { projectKey: entry.id, projectLabel: entry.name };
+      const prefix = projPath.endsWith(pathSep) ? projPath : `${projPath}${pathSep}`;
+      if (wsPath.startsWith(prefix) && projPath.length > bestNestedLen) {
+        bestNestedLen = projPath.length;
+        bestNested = entry;
       }
     }
   }
+  if (bestNested) return { projectKey: bestNested.id, projectLabel: bestNested.name };
   return { projectKey: 'none', projectLabel: '' };
 }
 
 function readSummariesForRoot(rootDir, surface) {
   const dbPath = join(rootDir, 'conversation_summaries.db');
   const fp = fileFingerprint(dbPath);
-  if (!fp) return new Map();
+  if (!fp) {
+    summaryCache.delete(dbPath);
+    return new Map();
+  }
   const cached = summaryCache.get(dbPath);
   if (cached && cached.fingerprint === fp.fingerprint) return cached.map;
 
   const map = new Map();
   let db;
+  let ok = false;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
     const rows = db
@@ -1091,16 +1164,20 @@ function readSummariesForRoot(rootDir, surface) {
         surface,
       });
     }
+    ok = true;
   } catch {
-    // keep partial map if DB busy
+    // keep previous cached map if DB busy without caching a partial/empty failure
   } finally {
     try {
       db?.close();
     } catch {}
   }
 
-  summaryCache.set(dbPath, { fingerprint: fp.fingerprint, map });
-  return map;
+  if (ok) {
+    summaryCache.set(dbPath, { fingerprint: fp.fingerprint, map });
+    return map;
+  }
+  return cached ? cached.map : map;
 }
 
 function loadUsageIndex(geminiDir = join(homedir(), '.gemini')) {
@@ -1180,12 +1257,7 @@ function loadUsageIndex(geminiDir = join(homedir(), '.gemini')) {
       }
 
       for (const [id, model] of cached.data.models) {
-        const prev = learnedModels.get(id);
-        if (prev === undefined) {
-          learnedModels.set(id, model);
-        } else if (prev !== null && prev !== model) {
-          learnedModels.set(id, null);
-        }
+        learnedModels.set(id, mergeLearnedModel(learnedModels.get(id), model));
       }
 
       if (cached.data.candidates.length > 0) {
